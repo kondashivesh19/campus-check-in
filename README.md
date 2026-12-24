@@ -2,6 +2,8 @@
 
 [![Checks](https://github.com/kondashivesh19/campus-check-in/actions/workflows/checks.yml/badge.svg)](https://github.com/kondashivesh19/campus-check-in/actions/workflows/checks.yml)
 
+**Start here:** [run the fictional-data demo](#run-the-demo) to review daily attendance, filter records, and export CSV. The optional local camera workflow has separate setup instructions.
+
 ## Overview
 
 Campus Check-In is a local attendance console. It summarizes check-in activity by day and location, lets an operator search and export attendance records, and exposes optional enrollment, model training, and recognition jobs using the computer's webcam.
