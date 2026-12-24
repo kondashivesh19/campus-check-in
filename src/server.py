@@ -1,104 +1,120 @@
-# server.py  (run with:  python server.py)
-import threading
+"""Local attendance API and single-job camera worker."""
+
+import csv
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
-from flask import Flask, request, jsonify
-from flask_cors import CORS
+from threading import Lock
 
-# ---- import the helpers you already wrote -----------------
-from face_data_collection import FaceDataCollector
-from training            import train_model            # <-- your train_model()
-from recognizing         import start_recognition      # <-- your start_recognition()
+from flask import Flask, jsonify, request
 
-app  = Flask(__name__)
-CORS(app)                              # allow requests from http://localhost:3000 etc.
-root = Path(__file__).parent           # convenience
 
-# keep one collector instance around so we don’t reopen the webcam each time
-collector = FaceDataCollector(
-    data_dir = root / "face_data",
-    names_path = root / "person_names.json"
-)
+def create_app(data_dir=None, camera_enabled=False, start_process=subprocess.Popen):
+    app = Flask(__name__)
+    app.config.update(MAX_CONTENT_LENGTH=8192, TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"])
+    data = Path(data_dir or Path(__file__).resolve().parents[1] / ".campus-data").resolve()
+    lock = Lock()
+    task = None
+    worker = Path(__file__).with_name("camera_worker.py").resolve()
 
-# --------------------------------------------------------------------------
-# 1)  /api/collect-faces   ---------------  triggered by “Collect Faces” btn
-# --------------------------------------------------------------------------
-@app.route("/api/collect-faces", methods=["POST"])
-def api_collect_faces():
-    data = request.get_json(force=True)          # force=True → 400 if body missing
-    person_id   = data.get("personId")
-    person_name = data.get("personName")
-    num_images  = int(data.get("numImages", 100))
+    def model_ready():
+        marker = data / "active-model"
+        if not marker.is_file():
+            return False
+        model_id = marker.read_text().strip()
+        return bool(re.fullmatch(r"[a-f0-9]{32}", model_id)) and (
+            data / "models" / model_id / "face_recognition_model.h5"
+        ).is_file()
 
-    if person_id is None or person_name is None:
-        return jsonify({"message": "personId and personName are required"}), 400
+    def status():
+        if task is None:
+            return None
+        name, process = task
+        code = process.poll()
+        state = "running" if code is None else "complete" if code == 0 else "failed"
+        messages = {
+            "running": "Job is running",
+            "complete": "Job finished",
+            "failed": "Job failed. See the local camera log.",
+        }
+        return {"name": name, "state": state, "message": messages[state]}
 
-    # run the long‑running OpenCV capture in a background thread
-    threading.Thread(
-        target=collector.collect_face_data,
-        args=(person_id, person_name, num_images),
-        daemon=True
-    ).start()
+    def launch(name, args):
+        nonlocal task
+        if not camera_enabled:
+            return jsonify(message="Camera support is disabled for this local service"), 403
+        with lock:
+            previous = status()
+            if previous and previous["state"] == "running":
+                return jsonify(message="Finish the active camera job first"), 409
+            data.mkdir(parents=True, exist_ok=True)
+            with (data / "camera.log").open("a", encoding="utf-8") as output:
+                process = start_process(
+                    [sys.executable, "-u", str(worker), str(data), *args],
+                    cwd=data, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                )
+            task = (name, process)
+        return jsonify(message=f"{name} started on the local computer"), 202
 
-    return jsonify({
-        "message": f"Started collecting {num_images} images for {person_name} (ID {person_id})."
-    }), 202     # 202 = accepted / processing
+    def payload():
+        body = request.get_json(silent=True)
+        return body if isinstance(body, dict) else {}
 
-# --------------------------------------------------------------------------
-# 2)  /api/train-model     ---------------  triggered by “Train Model” btn
-# --------------------------------------------------------------------------
-@app.route("/api/train-model", methods=["POST"])
-def api_train_model():
-    # optional request body lets you override defaults if you ever need to
-    data        = request.get_json(silent=True) or {}
-    epochs      = int(data.get("epochs",      50))
-    batch_size  = int(data.get("batchSize",   32))
-    dataset_pth = str(data.get("datasetPath", "face_dataset.npz"))
-    model_pth   = str(data.get("modelPath",   "face_recognition_model.h5"))
+    @app.get("/api/health")
+    def health():
+        return jsonify(status="ok")
 
-    def train_job():
-        _, val_acc = train_model(model_pth, dataset_pth, epochs, batch_size)
-        print(f"[TRAIN] finished – best val_acc={val_acc:.4f}")
+    @app.get("/api/status")
+    def camera_status():
+        with lock:
+            return jsonify(cameraEnabled=camera_enabled, modelReady=model_ready(), task=status())
 
-    threading.Thread(target=train_job, daemon=True).start()
-    return jsonify({"message": "Training job started"}), 202
+    @app.get("/api/logs")
+    def logs():
+        path = data / "recognition_log.csv"
+        if not path.is_file():
+            return jsonify(logs=[])
+        with path.open(newline="", encoding="utf-8") as source:
+            entries = [
+                {key: row.get(key) or "" for key in (
+                    "timestamp", "person_id", "person_name", "location", "confidence",
+                )}
+                for row in csv.DictReader(source)
+                if all(row.get(key) for key in ("timestamp", "person_id", "person_name", "location"))
+            ]
+        return jsonify(logs=sorted(entries, key=lambda row: row["timestamp"], reverse=True))
 
-# --------------------------------------------------------------------------
-# 3)  /api/start-recognition  -----------  triggered by “Start Recognition” btn
-# --------------------------------------------------------------------------
-@app.route("/api/start-recognition", methods=["POST"])
-def api_start_recognition():
-    data          = request.get_json(force=True)
-    location_name = data.get("location", "Main Entrance")
-    confidence    = float(data.get("confidence", 0.5))
-    model_pth     = str(data.get("modelPath", "face_recognition_model.h5"))
-    names_pth     = str(data.get("namesPath", "person_names.json"))
-    csv_pth       = str(data.get("csvPath",   "recognition_log.csv"))
+    @app.post("/api/collect-faces")
+    def collect_faces():
+        body = payload()
+        student_id = str(body.get("personId", ""))
+        name = body.get("personName")
+        if not re.fullmatch(r"[0-9]{1,12}", student_id) or not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+            return jsonify(message="Enter a numeric student ID and a name"), 400
+        return launch("Enrollment", ["collect", str(int(student_id)), name.strip()])
 
-    if not Path(model_pth).exists():
-        return jsonify({"message": f"Model file {model_pth} not found"}), 404
+    @app.post("/api/train-model")
+    def train_model():
+        if not request.is_json:
+            return jsonify(message="Send an application/json request"), 415
+        return launch("Training", ["train"])
 
-    threading.Thread(
-        target=start_recognition,
-        kwargs=dict(
-            model_path=model_pth,
-            names_path=names_pth,
-            csv_path=csv_pth,
-            location=location_name,
-            confidence_threshold=confidence
-        ),
-        daemon=True
-    ).start()
+    @app.post("/api/start-recognition")
+    def recognize():
+        body = payload()
+        location = body.get("location")
+        if not isinstance(location, str) or not 1 <= len(location.strip()) <= 80:
+            return jsonify(message="Enter a check-in location"), 400
+        if not model_ready():
+            return jsonify(message="Train a model before starting recognition"), 409
+        return launch("Recognition", ["recognize", location.strip()])
 
-    return jsonify({"message": f"Recognition started at '{location_name}'"}), 202
-
-# --------------------------------------------------------------------------
-# health‑check / convenience
-# --------------------------------------------------------------------------
-@app.route("/api/health", methods=["GET"])
-def api_health():
-    return jsonify({"status": "ok"}), 200
+    return app
 
 
 if __name__ == "__main__":
-    # host='0.0.0.0' so Docker or a phone on the LAN can reach it
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    create_app(os.environ.get("CAMPUS_DATA_DIR"), os.environ.get("CAMPUS_CAMERA") == "1").run(
+        host="127.0.0.1", port=5000,
+    )

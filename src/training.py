@@ -34,41 +34,44 @@ def create_npz_dataset(data_dir='face_data', img_size=(92, 112), names_path='per
     for person_dir in sorted(data_dir.glob("person*")):
         if not person_dir.is_dir():
             continue
-            
+
         try:
             # Extract numeric person ID from directory name
             person_id = int(person_dir.name.replace("person", ""))
-            
-            # Create sequential label index for this person
-            if person_id not in label_map:
-                label_map[person_id] = current_label
-                current_label += 1
-            
-            label = label_map[person_id]
-            
-            # Process all face images for this person
-            for img_path in person_dir.glob("face*.jpg"):
+
+            samples = []
+            for img_path in sorted(person_dir.glob("face*.jpg")):
                 img = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
                 if img is not None:
-                    img = cv2.resize(img, img_size)
-                    images.append(img)
-                    labels.append(label)
+                    samples.append(cv2.resize(img, img_size))
+            if len(samples) < 5:
+                continue
+            label_map[person_id] = current_label
+            labels.extend([current_label] * len(samples))
+            images.extend(samples)
+            current_label += 1
         except Exception as e:
             print(f"Error processing {person_dir}: {e}")
 
-    if not images:
-        print("No images found. Please collect face data first.")
+    if len(label_map) < 2:
+        print("Enroll at least two students with at least five readable samples each.")
         return False
 
     X, y = np.array(images), np.array(labels)
-    indices = np.random.permutation(len(X))
-    split_idx = int(len(X) * 0.8)
+    rng = np.random.default_rng(42)
+    train_indices, test_indices = [], []
+    for label in label_map.values():
+        indices = rng.permutation(np.flatnonzero(y == label))
+        split = int(len(indices) * 0.8)
+        train_indices.extend(indices[:split])
+        test_indices.extend(indices[split:])
+    train_indices = rng.permutation(train_indices)
+    test_indices = rng.permutation(test_indices)
+    trainX, trainY = X[train_indices], y[train_indices]
+    testX, testY = X[test_indices], y[test_indices]
 
-    trainX, trainY = X[indices[:split_idx]], y[indices[:split_idx]]
-    testX, testY = X[indices[split_idx:]], y[indices[split_idx:]]
-
-    np.savez('face_dataset.npz', 
-             trainX=trainX, trainY=trainY, 
+    np.savez('face_dataset.npz',
+             trainX=trainX, trainY=trainY,
              testX=testX, testY=testY,
              label_map=np.array(list(label_map.items())))
 
@@ -76,13 +79,11 @@ def create_npz_dataset(data_dir='face_data', img_size=(92, 112), names_path='per
     id_to_name = {}
     for person_id, label_idx in label_map.items():
         person_name = person_names.get(str(person_id), f"Person {person_id}")
-        id_to_name[str(label_idx)] = person_name
-    
-    print(f"Label map: {label_map}")
-    print(f"ID to name map: {id_to_name}")
-    
+        id_to_name[str(label_idx)] = {"person_id": str(person_id), "name": person_name}
+
+
     # Save the label-to-name mapping for the recognition phase
-    with open(names_path, 'w') as f:
+    with open('label_names.json', 'w', encoding='utf-8') as f:
         json.dump(id_to_name, f)
 
     print(f"Dataset created successfully!")
@@ -95,7 +96,7 @@ def create_npz_dataset(data_dir='face_data', img_size=(92, 112), names_path='per
 # --- Your existing model and training code below ---
 
 def create_model(num_classes, input_shape=(112, 92, 1)):
-    tf.keras.mixed_precision.set_global_policy('mixed_float16')
+    tf.keras.mixed_precision.set_global_policy('float32')
 
     model = Sequential([
         Conv2D(32, 3, activation='relu', input_shape=input_shape, padding='same'),

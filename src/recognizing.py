@@ -20,21 +20,21 @@ def load_person_names(names_path='person_names.json'):
 def initialize_csv(csv_path='recognition_log.csv'):
     """Initialize CSV file with headers if it doesn't exist"""
     file_exists = os.path.isfile(csv_path)
-    
+
     with open(csv_path, 'a', newline='') as csvfile:
         fieldnames = ['timestamp', 'person_id', 'person_name', 'confidence', 'location']
         writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-        
+
         if not file_exists:
             writer.writeheader()
             print(f"Created new log file: {csv_path}")
-    
+
     return csv_path
 
 def log_recognition(csv_path, person_id, person_name, confidence, location="Unknown"):
     """Log recognition event to CSV file"""
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    
+
     with open(csv_path, 'a', newline='') as csvfile:
         writer = csv.DictWriter(csvfile, fieldnames=['timestamp', 'person_id', 'person_name', 'confidence', 'location'])
         writer.writerow({
@@ -45,7 +45,7 @@ def log_recognition(csv_path, person_id, person_name, confidence, location="Unkn
             'location': location
         })
 
-def start_recognition(model_path='face_recognition_model.h5', 
+def start_recognition(model_path='face_recognition_model.h5',
                       names_path='person_names.json',
                       csv_path='recognition_log.csv',
                       location="Main Entrance",
@@ -67,7 +67,7 @@ def start_recognition(model_path='face_recognition_model.h5',
         print(f"Loading model from {model_path}...")
         model = load_model(model_path)
         print("Model loaded successfully")
-        
+
         person_names = load_person_names(names_path)
         print(f"Loaded {len(person_names)} person identities: {person_names}")
     except Exception as e:
@@ -87,15 +87,17 @@ def start_recognition(model_path='face_recognition_model.h5',
     # Create window
     cv2.namedWindow('Face Recognition', cv2.WINDOW_NORMAL)
     print("Starting real-time face recognition. Press 'q' to quit.")
-    
+
     # To avoid duplicate logs for the same person
     last_logged = {}  # {person_id: timestamp}
     log_cooldown = 5  # seconds between logs for same person
 
+    camera_ok = True
     while True:
         ret, frame = cap.read()
         if not ret:
             print("Error: Failed to grab frame")
+            camera_ok = False
             break
 
         # Convert to grayscale for face detection
@@ -112,28 +114,25 @@ def start_recognition(model_path='face_recognition_model.h5',
             prediction = model.predict(face_img, verbose=0)[0]
             predicted_idx = np.argmax(prediction)
             confidence = float(prediction[predicted_idx])
-            
+
             # Get person name or mark as unknown
-            # The key is the label index as a string, which matches what we stored in names_path
-            person_id = str(predicted_idx)
-            name = person_names.get(person_id, "Unknown")
-            
-            # Debug info
-            if confidence > 0.3:  # Show debug for significant predictions
-                print(f"Prediction: index={predicted_idx}, confidence={confidence:.2f}, name={name}")
-                print(f"Available IDs in person_names: {list(person_names.keys())}")
+            matched = person_names.get(str(predicted_idx))
+            if isinstance(matched, dict):
+                person_id, name = matched["person_id"], matched["name"]
+            else:
+                person_id, name = str(predicted_idx), matched or "Unknown"
 
             # Set rectangle color based on confidence
             color = (0, 255, 0) if confidence > confidence_threshold else (0, 165, 255)
-            
+
             # Display results
             label = f"{name} ({confidence:.2f})"
             cv2.rectangle(frame, (x, y), (x+w, y+h), color, 2)
             cv2.putText(frame, label, (x, y-10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
-            
+
             # Log recognition event with cooldown to avoid duplicate entries
             current_time = time.time()
-            if confidence > confidence_threshold:
+            if matched and confidence > confidence_threshold:
                 if person_id not in last_logged or (current_time - last_logged[person_id]) > log_cooldown:
                     log_recognition(csv_path, person_id, name, confidence, location)
                     last_logged[person_id] = current_time
@@ -141,7 +140,7 @@ def start_recognition(model_path='face_recognition_model.h5',
 
         # Display the resulting frame
         cv2.imshow('Face Recognition', frame)
-        
+
         # Break on 'q' key press
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
@@ -150,10 +149,11 @@ def start_recognition(model_path='face_recognition_model.h5',
     cap.release()
     cv2.destroyAllWindows()
     print("Face recognition stopped")
+    return camera_ok
 
 def main():
     print("\n===== Face Recognition System =====")
-    
+
     # Parse command line arguments if provided
     import argparse
     parser = argparse.ArgumentParser(description='Face Recognition System')
@@ -167,10 +167,10 @@ def main():
                         help='Current location (default: Main Entrance)')
     parser.add_argument('--confidence', dest='confidence', type=float, default=0.5,
                         help='Confidence threshold (0-1, default: 0.5)')
-    
+
     # If no arguments provided or running in interactive mode, use input prompts
     args, unknown = parser.parse_known_args()
-    
+
     if '--interactive' in unknown or len(unknown) > 0 and unknown[0] == '--interactive':
         model_path = input("Enter model path (default: face_recognition_model.h5): ") or "face_recognition_model.h5"
         names_path = input("Enter names mapping path (default: person_names.json): ") or "person_names.json"
@@ -183,7 +183,7 @@ def main():
         csv_path = args.csv_path
         location = args.location
         confidence_threshold = args.confidence
-    
+
     start_recognition(model_path, names_path, csv_path, location, confidence_threshold=confidence_threshold)
 
 if __name__ == "__main__":

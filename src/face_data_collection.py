@@ -36,6 +36,7 @@ class FaceDataCollector:
         person_dir.mkdir(exist_ok=True)
 
         cap = cv2.VideoCapture(0)
+        first_index = max((int(path.stem[4:]) for path in person_dir.glob("face*.jpg") if path.stem[4:].isdigit()), default=-1) + 1
         images_collected = 0
         save_name = False  # Track if we should update person_names.json
 
@@ -60,7 +61,7 @@ class FaceDataCollector:
             for (x, y, w, h) in faces:
                 cv2.rectangle(frame, (x, y), (x+w, y+h), (0, 255, 0), 2)
 
-            cv2.putText(frame, f"{person_name}: {images_collected}/{num_images}", 
+            cv2.putText(frame, f"{person_name}: {images_collected}/{num_images}",
                         (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
             cv2.imshow('Collecting Face Data', frame)
 
@@ -69,7 +70,7 @@ class FaceDataCollector:
                 x, y, w, h = faces[0]
                 face = gray[y:y+h, x:x+w]
                 face = cv2.resize(face, self.img_size)
-                cv2.imwrite(str(person_dir / f"face{images_collected}.jpg"), face)
+                cv2.imwrite(str(person_dir / f"face{first_index + images_collected}.jpg"), face)
                 images_collected += 1
                 save_name = True
                 print(f"Captured image {images_collected}/{num_images}")
@@ -86,6 +87,7 @@ class FaceDataCollector:
             print(f"Name saved to {self.names_path}")
 
         print(f"Data collection complete. Collected {images_collected} images.")
+        return images_collected
 
     def create_npz_dataset(self):
         """Create NPZ dataset from collected face images"""
@@ -98,14 +100,14 @@ class FaceDataCollector:
             try:
             # Extract the numeric ID from directory name (e.g., "person1" -> 1)
                 person_id = int(person_dir.name.replace("person", ""))
-            
+
             # Assign a sequential label index for this person ID
                 if person_id not in label_map:
                     label_map[person_id] = current_label
                     current_label += 1
 
                 label = label_map[person_id]
-            
+
                 for img_path in person_dir.glob("face*.jpg"):
                     img = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
                     if img is not None:
@@ -126,8 +128,8 @@ class FaceDataCollector:
         trainX, trainY = X[indices[:split_idx]], y[indices[:split_idx]]
         testX, testY = X[indices[split_idx:]], y[indices[split_idx:]]
 
-        np.savez('face_dataset.npz', 
-                trainX=trainX, trainY=trainY, 
+        np.savez('face_dataset.npz',
+                trainX=trainX, trainY=trainY,
                 testX=testX, testY=testY,
                 label_map=np.array(list(label_map.items())))  # Save the mapping too
 
@@ -137,10 +139,10 @@ class FaceDataCollector:
         for person_id, label_idx in label_map.items():
             person_name = self.person_names.get(str(person_id), f"Person {person_id}")
             id_to_name[str(label_idx)] = person_name
-    
+
         print(f"Label map: {label_map}")
         print(f"ID to name map: {id_to_name}")
-    
+
     # Save the label-to-name mapping for the recognition phase
         with open(self.names_path, 'w') as f:
             json.dump(id_to_name, f)

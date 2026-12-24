@@ -1,263 +1,137 @@
+import { useCallback, useEffect, useState } from "react";
+import { Activity, Camera, ChevronRight, ClipboardList, Download, LayoutGrid, MapPin, RefreshCcw, ScanLine, Search, Users } from "lucide-react";
+import CameraWorkspace from "@/attendance/CameraWorkspace";
+import RecordsTable from "@/attendance/RecordsTable";
+import { dayKey, filterRecords, recentDays, recordsToCsv, type AttendanceRecord } from "@/attendance/records";
+import { makeSampleRecords } from "@/attendance/sampleRecords";
+import "./dashboard.css";
 
-import React, { useState } from 'react';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Camera, User, MapPin, Clock, Users } from "lucide-react";
-import { useToast } from "@/components/ui/use-toast";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import Overview from "@/components/Dashboard/Overview";
-import LocationMonitor from "@/components/Dashboard/LocationMonitor";
-import StudentLog from "@/components/Dashboard/StudentLog";
-import CameraControl from "@/components/Dashboard/CameraControl";
+const sections = [
+  { id: "overview", label: "Overview", icon: LayoutGrid },
+  { id: "records", label: "Attendance records", icon: ClipboardList },
+  { id: "camera", label: "Camera workspace", icon: Camera },
+] as const;
+type Section = typeof sections[number]["id"];
 
-// API base URL - change this to match your Flask server
-const API_BASE_URL = "http://localhost:5000/api";
+const sample = makeSampleRecords();
+const number = new Intl.NumberFormat();
 
-const Index = () => {
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [showFaceCollectionDialog, setShowFaceCollectionDialog] = useState(false);
-  const [studentId, setStudentId] = useState('');
-  const [studentName, setStudentName] = useState('');
-  const { toast } = useToast();
-  
-  const handleCollectFaces = () => {
-    setShowFaceCollectionDialog(true);
-  };
-  
-  const submitFaceCollection = async () => {
-    if (!studentId || !studentName) {
-      toast({
-        title: "Missing Information",
-        description: "Please provide both student ID and name",
-        variant: "destructive"
-      });
-      return;
-    }
-    
-    setIsProcessing(true);
-    setShowFaceCollectionDialog(false);
-    
+function exportRecords(records: AttendanceRecord[]) {
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([recordsToCsv(records)], { type: "text/csv;charset=utf-8" }));
+  link.href = url;
+  link.download = `campus-check-ins-${dayKey(new Date())}.csv`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export default function Index() {
+  const [section, setSection] = useState<Section>("overview");
+  const [live, setLive] = useState(false);
+  const [liveRecords, setLiveRecords] = useState<AttendanceRecord[]>([]);
+  const [network, setNetwork] = useState<"loading" | "ready" | "error">("loading");
+  const [query, setQuery] = useState("");
+  const [location, setLocation] = useState("");
+  const [period, setPeriod] = useState(7);
+  const records = live ? liveRecords : sample;
+
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    setNetwork("loading");
     try {
-      const response = await fetch(`${API_BASE_URL}/collect-faces`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          personId: studentId,
-          personName: studentName,
-        }),
-      });
-      
+      const response = await fetch("/api/logs", { signal });
+      if (!response.ok) throw new Error("Unable to load logs");
       const data = await response.json();
-      
-      if (response.ok) {
-        toast({
-          title: "Face Collection Started",
-          description: data.message,
-        });
-      } else {
-        throw new Error(data.message || "Failed to start face collection");
-      }
+      if (!Array.isArray(data.logs)) throw new Error("Invalid logs");
+      setLiveRecords(data.logs);
+      setNetwork("ready");
     } catch (error) {
-      toast({
-        title: "Error",
-        description: error.message || "Something went wrong",
-        variant: "destructive"
-      });
-    } finally {
-      setIsProcessing(false);
+      if (error instanceof Error && error.name === "AbortError") return;
+      setLiveRecords([]);
+      setNetwork("error");
     }
-  };
+  }, []);
 
-  const handleTrainModel = async () => {
-    setIsProcessing(true);
-    toast({
-      title: "Training Started",
-      description: "Model training has begun. This may take a few minutes.",
-    });
-    
-    try {
-      const response = await fetch(`${API_BASE_URL}/train-model`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-      
-      const data = await response.json();
-      
-      if (response.ok) {
-        toast({
-          title: "Training Complete",
-          description: "Face recognition model has been trained successfully.",
-        });
-      } else {
-        throw new Error(data.message || "Failed to train model");
-      }
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: error.message || "Training failed",
-        variant: "destructive"
-      });
-    } finally {
-      setIsProcessing(false);
-    }
-  };
+  useEffect(() => {
+    if (!live) return;
+    const controller = new AbortController();
+    refresh(controller.signal);
+    return () => controller.abort();
+  }, [live, refresh]);
 
-  const handleStartRecognition = async () => {
-    setIsProcessing(true);
-    
-    try {
-      const response = await fetch(`${API_BASE_URL}/start-recognition`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          location: 'Main Entrance'  // You might want to make this dynamic
-        }),
-      });
-      
-      const data = await response.json();
-      
-      if (response.ok) {
-        toast({
-          title: "Recognition Started",
-          description: "Face recognition system is now active.",
-        });
-      } else {
-        throw new Error(data.message || "Failed to start recognition");
-      }
-    } catch (error) {
-      toast({
-        title: "Error",
-        description: error.message || "Failed to start recognition",
-        variant: "destructive"
-      });
-    } finally {
-      setIsProcessing(false);
-    }
-  };
+  const days = recentDays(period);
+  const dayCounts = days.map(day => ({ day, count: records.filter(rec => rec.timestamp.slice(0, 10) === dayKey(day)).length }));
+  const allowedDays = new Set(days.map(dayKey));
+  const current = records.filter(rec => allowedDays.has(rec.timestamp.slice(0, 10)));
+  const locations = [...new Set(records.map(record => record.location))].sort();
+  const locationCounts = locations.map(name => ({ name, count: current.filter(record => record.location === name).length }))
+    .filter(item => item.count > 0).sort((a, b) => b.count - a.count);
+  const filtered = filterRecords(records, query, location);
+  const maxCount = Math.max(1, ...dayCounts.map(item => item.count));
+  const metrics = [
+    { title: "Check-ins", value: current.length, icon: Activity, note: "Recorded events" },
+    { title: "Students seen", value: new Set(current.map(record => record.person_id)).size, icon: Users, note: "Unique student IDs" },
+    { title: "Active locations", value: locationCounts.length, icon: MapPin, note: "Locations with activity" },
+  ];
 
-  return (
-    <div className="min-h-screen bg-gray-50">
-      <header className="bg-white shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-16 items-center">
-            <div className="flex items-center">
-              <Users className="h-8 w-8 text-blue-600" />
-              <h1 className="ml-2 text-2xl font-bold text-gray-900">Student Tracking System</h1>
-            </div>
-          </div>
-        </div>
+  return <div className="campus-shell">
+    <aside className="campus-sidebar">
+      <div className="campus-brand"><div className="campus-logo"><ScanLine size={22} /></div><div>Campus Check-In<small>Attendance console</small></div></div>
+      <nav aria-label="Attendance workspace">
+        {sections.map(({ id, label, icon: Icon }) => <button type="button" key={id} onClick={() => setSection(id)} aria-current={section === id ? "page" : undefined}>
+          <Icon size={18} />{label}
+        </button>)}
+      </nav>
+      <div className="mode-selector">
+        <label htmlFor="workspace-mode">Data source</label>
+        <select id="workspace-mode" value={live ? "live" : "demo"} onChange={event => { setLive(event.target.value === "live"); setLocation(""); }}>
+          <option value="demo">Demo records</option><option value="live">Local service</option>
+        </select>
+      </div>
+    </aside>
+    <main className="campus-main">
+      <header className="campus-topbar"><span>Attendance</span><ChevronRight size={14} /><strong>{sections.find(item => item.id === section)?.label}</strong>
+        <span className={`mode-pill ${live && network === "ready" ? "mode-live" : ""}`}><i />{live ? ({ loading: "Connecting", ready: "Local service", error: "Service offline" }[network]) : "Demo data"}</span>
       </header>
-
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <div className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-medium text-gray-900">Dashboard</h2>
-            <p className="mt-1 text-sm text-gray-500">
-              Monitor student presence across campus locations
-            </p>
-          </div>
-          <div className="flex flex-col sm:flex-row gap-3">
-            <Button 
-              onClick={handleCollectFaces} 
-              disabled={isProcessing}
-              className="bg-blue-600 hover:bg-blue-700"
-            >
-              <User className="mr-2 h-4 w-4" />
-              Collect Faces
-            </Button>
-            <Button 
-              onClick={handleTrainModel} 
-              disabled={isProcessing}
-              variant="outline"
-              className="border-blue-600 text-blue-600 hover:bg-blue-50"
-            >
-              <Clock className="mr-2 h-4 w-4" />
-              Train Model
-            </Button>
-            <Button 
-              onClick={handleStartRecognition} 
-              disabled={isProcessing}
-              className="bg-green-600 hover:bg-green-700"
-            >
-              <Camera className="mr-2 h-4 w-4" />
-              Start Recognition
-            </Button>
-          </div>
+      <div className="campus-content">
+        <div className="campus-heading"><div>
+          <h1>{section === "overview" ? "Attendance overview" : sections.find(item => item.id === section)?.label}</h1>
+          <p>{section === "overview" ? "Review check-ins across campus locations." : section === "records" ? "Search, filter, and export individual check-ins." : "Manage enrollment, model training, and local recognition."}</p>
         </div>
-
-        <Tabs defaultValue="overview" className="w-full">
-          <TabsList className="grid grid-cols-4 mb-8">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="locations">Locations</TabsTrigger>
-            <TabsTrigger value="logs">Student Logs</TabsTrigger>
-            <TabsTrigger value="camera">Camera Control</TabsTrigger>
-          </TabsList>
-          <TabsContent value="overview">
-            <Overview />
-          </TabsContent>
-          <TabsContent value="locations">
-            <LocationMonitor />
-          </TabsContent>
-          <TabsContent value="logs">
-            <StudentLog />
-          </TabsContent>
-          <TabsContent value="camera">
-            <CameraControl />
-          </TabsContent>
-        </Tabs>
-      </main>
-
-      {/* Face Collection Dialog */}
-      <Dialog open={showFaceCollectionDialog} onOpenChange={setShowFaceCollectionDialog}>
-        <DialogContent className="sm:max-w-[425px]">
-          <DialogHeader>
-            <DialogTitle>Collect Student Face Data</DialogTitle>
-          </DialogHeader>
-          <div className="grid gap-4 py-4">
-            <div className="grid grid-cols-4 items-center gap-4">
-              <Label htmlFor="studentId" className="text-right">
-                Student ID
-              </Label>
-              <Input 
-                id="studentId" 
-                value={studentId} 
-                onChange={(e) => setStudentId(e.target.value)} 
-                className="col-span-3"
-                placeholder="S001" 
-              />
-            </div>
-            <div className="grid grid-cols-4 items-center gap-4">
-              <Label htmlFor="name" className="text-right">
-                Name
-              </Label>
-              <Input 
-                id="name" 
-                value={studentName} 
-                onChange={(e) => setStudentName(e.target.value)} 
-                className="col-span-3"
-                placeholder="John Smith" 
-              />
-            </div>
+        {section === "overview" && <label className="select-period">Date range<select value={period} onChange={event => setPeriod(Number(event.target.value))}><option value={7}>Last 7 days</option><option value={3}>Last 3 days</option></select></label>}
+        </div>
+        {live && network === "error" && section !== "camera" && <p className="dashboard-notice" role="alert">The local service is offline. Start the Flask server, then <button type="button" onClick={() => refresh()}>retry</button>.</p>}
+        {section === "overview" && <>
+          <div className="metric-grid">{metrics.map(({ title, value, icon: Icon, note }) => <div key={title} className="dashboard-panel metric-card"><span className="metric-label">{title}</span><span className="metric-icon"><Icon size={17} /></span><strong>{number.format(value)}</strong><small>{note}</small></div>)}</div>
+          <div className="chart-grid">
+            <section className="dashboard-panel chart-card"><h2>Check-in activity</h2><p>Events recorded per day</p>
+              <div className="activity-bars" role="list" aria-label="Daily check-in counts">
+                {dayCounts.map(({ day, count }) => <div key={dayKey(day)} role="listitem" className="activity-day" aria-label={`${dayKey(day)}: ${count} check-ins`}>
+                  <div className="activity-column"><span>{count}</span><i style={{ height: `${Math.max(2, count / maxCount * 118)}px` }} /></div>
+                  <small>{day.toLocaleDateString(undefined, { weekday: "short" })}</small>
+                </div>)}
+              </div>
+            </section>
+            <section className="dashboard-panel chart-card"><h2>Activity by location</h2><p>Share of recorded events</p>
+              <ul className="location-bars">{locationCounts.map(({ name, count }) => <li key={name}><div><span>{name}</span><strong>{Math.round(count / current.length * 100)}%</strong></div><div className="location-track"><i style={{ width: `${count / current.length * 100}%` }} /></div></li>)}</ul>
+              {!locationCounts.length && <p className="dashboard-empty">No location activity in this period.</p>}
+            </section>
           </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setShowFaceCollectionDialog(false)}>Cancel</Button>
-            <Button type="button" onClick={submitFaceCollection} disabled={isProcessing}>
-              Start Collection
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-};
-
-export default Index;
+          <section className="dashboard-panel">
+            <div className="panel-heading"><div><h2>Recent check-ins</h2><p>The latest records in this date range</p></div><button type="button" className="dashboard-button" onClick={() => setSection("records")}>View all <ChevronRight size={15} /></button></div>
+            <RecordsTable records={current.slice(0, 5)} />
+          </section>
+        </>}
+        {section === "records" && <section className="dashboard-panel">
+          <div className="panel-heading records-filters">
+            <label className="record-search"><Search size={16} /><input aria-label="Search student" placeholder="Search name or ID" value={query} onChange={event => setQuery(event.target.value)} /></label>
+            <select aria-label="Filter by location" value={location} onChange={event => setLocation(event.target.value)}><option value="">All locations</option>{locations.map(name => <option key={name}>{name}</option>)}</select>
+            {live && <button type="button" className="dashboard-button" disabled={network === "loading"} onClick={() => refresh()}><RefreshCcw size={15} /> Refresh</button>}
+            <button type="button" className="dashboard-button primary export-button" disabled={!filtered.length} onClick={() => exportRecords(filtered)}><Download size={16} /> Export CSV</button>
+          </div>
+          <RecordsTable records={filtered} />
+        </section>}
+        {section === "camera" && <CameraWorkspace live={live} />}
+      </div>
+    </main>
+  </div>;
+}

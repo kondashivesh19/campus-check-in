@@ -1,73 +1,55 @@
-# Welcome to your Lovable project
+# Campus Check-In
 
-## Project info
+[![Checks](https://github.com/kondashivesh19/campus-check-in/actions/workflows/checks.yml/badge.svg)](https://github.com/kondashivesh19/campus-check-in/actions/workflows/checks.yml)
 
-**URL**: https://lovable.dev/projects/1f76fa0a-3f01-4704-bf33-35b2999768cd
+## Overview
 
-## How can I edit this code?
+Campus Check-In is a local attendance console. It summarizes check-in activity by day and location, lets an operator search and export attendance records, and exposes optional enrollment, model training, and recognition jobs using the computer's webcam.
 
-There are several ways of editing your application.
+## Architecture
 
-**Use Lovable**
+```mermaid
+flowchart LR
+    A[React attendance dashboard] -->|Demo data| B[Fictional check-ins]
+    A -->|Local service| C[Flask API]
+    C --> D[Local CSV log]
+    C --> E[One camera or training job at a time]
+    E --> F[OpenCV and TensorFlow worker]
+    F --> D
+    F --> G[Local model and enrollment files]
+```
 
-Simply visit the [Lovable Project](https://lovable.dev/projects/1f76fa0a-3f01-4704-bf33-35b2999768cd) and start prompting.
+The demo uses fictional data and requires only Node. The local service reads recorded check-ins from CSV and can run camera jobs when explicitly enabled. The camera worker uses a separate process for the local camera window. Training retains a separate mapping from class index to student ID, so retraining does not overwrite enrolled names.
 
-Changes made via Lovable will be committed automatically to this repo.
+## Results and use
 
-**Use your preferred IDE**
+The demo shows seven days of fictional check-ins. The charts, unique student counts, location filters, and CSV exports all derive from the same records. Automated checks verify CSV reading and ordering, opt-in camera controls, job serialization, TypeScript, lint, and production build. The camera path requires a supported webcam and separately installed dependencies. Recognition scores are model outputs, and validation on a new classroom or camera setup is a separate task.
 
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
+## Run the demo
 
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
-
-```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
-
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
+```bash
+npm ci
 npm run dev
 ```
 
-**Edit a file directly in GitHub**
+Open the URL printed by Vite, then choose **Demo records**. Search by student name or ID under **Attendance records** and export the filtered rows to CSV.
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+## Run the local service
 
-**Use GitHub Codespaces**
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python src/server.py
+```
 
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
+In the dashboard choose **Local service**. To enable camera operations, install `requirements-camera.txt` into the same environment and restart with `CAMPUS_CAMERA=1 python src/server.py`. The worker stores records and enrollment files in the ignored `.campus-data/` directory. Set `CAMPUS_DATA_DIR` to use another local directory. Camera windows open on the computer running the API. Press **C** to capture during enrollment and **Q** to close either camera window. Capture adequate samples for at least two consenting participants before training.
 
-## What technologies are used for this project?
+The current source tree omits prior captured samples, identity mappings, and check-in logs. Use a private data directory for local evaluation. This prototype is designed for a single trusted workstation.
 
-This project is built with:
-
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
-
-## How can I deploy this project?
-
-Simply open [Lovable](https://lovable.dev/projects/1f76fa0a-3f01-4704-bf33-35b2999768cd) and click on Share -> Publish.
-
-## Can I connect a custom domain to my Lovable project?
-
-Yes, you can!
-
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
-
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/tips-tricks/custom-domain#step-by-step-guide)
+```bash
+npm run lint
+npm run typecheck
+npm run build
+python -m unittest discover -s tests -v
+```

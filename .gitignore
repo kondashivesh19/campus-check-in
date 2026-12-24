@@ -25,3 +25,14 @@ src/face_recognition_model.h5
 *.njsproj
 *.sln
 *.sw?
+
+# Local attendance and generated model data
+.campus-data/
+.venv/
+__pycache__/
+src/face_data/
+src/face_dataset.npz
+src/person_names.json
+src/label_names.json
+src/recognition_log.csv
+src/training_history.png
